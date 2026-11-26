@@ -14,6 +14,11 @@ import java.util.Set;
 
 /** Invoked inside the EXISTING JwtFilter, not independently registered as a second servlet filter. */
 public final class IntegrationRoutes {
+    // Each of these POST handlers verifies a one-use credential or a provider-specific hook secret.
+    private static final Set<String> PHOTON_CALLBACKS = Set.of("/api/photon/fusion/auth", "/api/photon/voice/auth",
+        "/api/photon/fusion/game/create", "/api/photon/fusion/game/join", "/api/photon/fusion/game/leave",
+        "/api/photon/voice/create", "/api/photon/voice/before-join", "/api/photon/voice/join",
+        "/api/photon/voice/leave", "/api/photon/voice/close");
     private final Phase3Properties properties;
     private final AccountDeletionProperties deletion;
     private final JdbcSessionAuthority sessions;
@@ -34,6 +39,8 @@ public final class IntegrationRoutes {
         String path = request.getServletPath();
         if (path == null || path.isEmpty()) path = request.getRequestURI().substring(request.getContextPath().length());
         boolean account = path.equals("/api/account") || path.startsWith("/api/account/");
+        boolean participantModeration = path.equals("/reports") || path.equals("/me/blocked-users")
+            || path.startsWith("/me/blocked-users/");
         try {
             if (path.equals(AccountDeletionScheduledTrigger.PATH)) {
                 // Dedicated machine authentication happens in the endpoint. Do NOT acquire the
@@ -43,6 +50,8 @@ public final class IntegrationRoutes {
                 return;
             }
             if (!properties.isEnabled()) {
+                if (participantModeration || PHOTON_CALLBACKS.contains(path))
+                    throw new AccountDeletionException(HttpStatus.SERVICE_UNAVAILABLE, "VERIFIED_SESSIONS_REQUIRED");
                 if (account || path.equals("/api/auth/google") || path.equals("/api/auth/google-challenge"))
                     throw new AccountDeletionException(HttpStatus.SERVICE_UNAVAILABLE, "ACCOUNT_DELETION_DISABLED");
                 legacy.run();
@@ -55,14 +64,15 @@ public final class IntegrationRoutes {
             if (request.isAsyncStarted()) throw AccountDeletionException.integration();
             boolean exclusive = account && !"GET".equals(request.getMethod());
             try (var lease = fence.acquire(exclusive)) {
-                if (path.equals("/api/auth/google-challenge")) {
+                if (path.equals("/api/auth/google-challenge") ||
+                    ("POST".equals(request.getMethod()) && PHOTON_CALLBACKS.contains(path))) {
                     chain.doFilter(request, response);
                     lease.assertLive();
                     return;
                 }
                 boolean legacyAuth = Set.of("/api/auth/login", "/api/auth/register", "/api/auth/google",
                     "/api/admin/login").contains(path) || path.startsWith("/api/admin/") || path.startsWith("/api/otp/");
-                if (legacyAuth || !path.startsWith("/api/")) {
+                if (legacyAuth || (!path.startsWith("/api/") && !participantModeration)) {
                     legacy.run(); // Admin JWT filter remains the authority for admin/OTP routes.
                 } else {
                     if (account && !deletion.isApiEnabled())

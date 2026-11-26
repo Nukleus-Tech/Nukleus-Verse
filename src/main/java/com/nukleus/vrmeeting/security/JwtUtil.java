@@ -20,7 +20,30 @@ public class JwtUtil {
 
 
 
+    private Key configuredAdminKey;
+
+    @org.springframework.beans.factory.annotation.Value("${nukleus.admin.jwt.key:}")
+    void configureAdminKey(String encoded) {
+        if (encoded.isBlank()) return;
+        final byte[] bytes;
+        try {
+            bytes = java.util.Base64.getDecoder().decode(encoded);
+        } catch (IllegalArgumentException invalid) {
+            throw new IllegalStateException("Invalid admin JWT signing key encoding");
+        }
+        if (bytes.length < 32 || java.security.MessageDigest.isEqual(bytes,
+                SECRET_KEY.getBytes(java.nio.charset.StandardCharsets.UTF_8))) {
+            throw new IllegalStateException("A distinct admin JWT signing key of at least 32 bytes is required");
+        }
+        configuredAdminKey = Keys.hmacShaKeyFor(bytes);
+    }
+
+    public boolean hasExternalSigningKey() {
+        return configuredAdminKey != null;
+    }
+
     private Key getSigningKey() {
+        if (configuredAdminKey != null) return configuredAdminKey;
 
         return Keys.hmacShaKeyFor(
                 SECRET_KEY.getBytes()

@@ -1,0 +1,5 @@
+--update-env-vars:
+  NUKLEUS_MODERATION_ENABLED: "true"
+  NUKLEUS_MODERATION_ADMIN_ORIGIN: "http://localhost:5175"
+--update-secrets:
+  NUKLEUS_ADMIN_JWT_KEY: "nukleus-admin-jwt-key:1"

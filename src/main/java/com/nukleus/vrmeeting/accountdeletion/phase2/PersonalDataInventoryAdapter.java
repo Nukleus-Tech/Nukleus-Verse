@@ -56,6 +56,13 @@ public final class PersonalDataInventoryAdapter {
             select count(*) from pg_constraint c
             where c.contype = 'f' and c.confrelid = to_regclass('users')
               and not (c.conrelid = to_regclass('account_deletion_requests') and c.confdeltype = 'n')
+              and not exists (
+                select 1 from (values ('moderation_meeting_members','user_id'), ('user_blocks','blocker_id'),
+                    ('user_blocks','blocked_id')) reviewed(tbl,col)
+                join pg_attribute child on child.attrelid=to_regclass(reviewed.tbl) and child.attname=reviewed.col
+                join pg_attribute parent on parent.attrelid=to_regclass('users') and parent.attname='id'
+                where c.confdeltype='c' and c.conrelid=child.attrelid
+                    and c.conkey=array[child.attnum] and c.confkey=array[parent.attnum])
               and not coalesce((c.confdeltype = 'c'
                 and c.conrelid in (to_regclass('account_deletion_sessions'),
                     to_regclass('account_deletion_owned_objects'), to_regclass('account_deletion_cleanup_plans'),

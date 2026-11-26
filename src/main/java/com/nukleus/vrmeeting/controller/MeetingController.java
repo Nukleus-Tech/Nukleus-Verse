@@ -1,5 +1,7 @@
 package com.nukleus.vrmeeting.controller;
 
+import com.nukleus.vrmeeting.moderation.ModerationService;
+import org.springframework.transaction.annotation.Transactional;
 import com.nukleus.vrmeeting.model.Meeting;
 import com.nukleus.vrmeeting.model.User;
 import com.nukleus.vrmeeting.repository.MeetingRepository;
@@ -29,6 +31,10 @@ public class MeetingController {
     @Autowired
     private com.nukleus.vrmeeting.accountdeletion.phase3.AuthenticatedRouteGuard deletionGuard;
 
+    @Autowired(required = false)
+    private ModerationService moderation;
+
+    @Transactional
     @PostMapping("/create")
     public Map<String, Object> createMeeting(@RequestBody Meeting request) {
 
@@ -162,6 +168,7 @@ public class MeetingController {
                 savedMeeting.getMeetingId());
 
         userRepository.save(hostUser);
+        if (moderation != null) moderation.recordVerifiedJoin(savedMeeting.getMeetingId(), hostUser.getId());
 
         // -------------------------------------------------
         // 5. RESPONSE
@@ -204,6 +211,7 @@ public class MeetingController {
         return response;
     }
 
+    @Transactional
     @PostMapping("/join")
     public Map<String, Object> joinMeeting(@RequestBody Map<String, String> request) {
 
@@ -252,6 +260,7 @@ public class MeetingController {
 
         user.setCurrentMeetingId(meeting.getMeetingId());
         userRepository.save(user);
+        if (moderation != null) moderation.recordVerifiedJoin(meeting.getMeetingId(), user.getId());
 
         Map<String, Object> response = new HashMap<>();
         response.put("success", true);
