@@ -9,6 +9,10 @@ import java.util.Optional;
 
 public interface MeetingRepository extends JpaRepository<Meeting, Long> {
 
+    // PostgreSQL releases these transaction-scoped locks on commit or rollback.
+    @Query(value = "select 1 from pg_advisory_xact_lock(hashtext(?1), hashtext(?2))", nativeQuery = true)
+    int lockCreateKey(String namespace, String key);
+
     Meeting findByRoomCodeAndStatus(String roomCode, String status);
 
     Meeting findByMeetingId(String meetingId);

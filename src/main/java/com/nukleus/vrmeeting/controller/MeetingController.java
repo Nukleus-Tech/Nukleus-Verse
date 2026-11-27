@@ -12,6 +12,7 @@ import org.springframework.web.bind.annotation.*;
 import java.time.LocalDateTime;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -50,7 +51,7 @@ public class MeetingController {
         }
 
         String roomCode = request.getRoomCode().trim();
-        String hostEmail = request.getHostEmail().trim().toLowerCase();
+        String hostEmail = request.getHostEmail().trim().toLowerCase(Locale.ROOT);
 
         if (!roomCode.matches("^[0-9]{3,8}$")) {
             return Map.of(
@@ -60,6 +61,8 @@ public class MeetingController {
                     "Room code must be 3 to 8 digits only");
         }
 
+        // Serialize replacements even when the host has no active meeting row to lock.
+        meetingRepository.lockCreateKey("meeting-create-host", hostEmail);
         User hostUser = userRepository.findByEmailIgnoreCase(hostEmail);
 
         if (hostUser == null) {
@@ -74,6 +77,8 @@ public class MeetingController {
         // 1. CHECK ROOM CODE
         // -------------------------------------------------
 
+        // Reserve this code through commit so competing hosts see the existing conflict response.
+        meetingRepository.lockCreateKey("meeting-create-room", roomCode);
         Meeting activeMeeting = meetingRepository.findByRoomCodeAndStatus(
                 roomCode,
                 "ACTIVE");
@@ -113,7 +118,9 @@ public class MeetingController {
                     LocalDateTime.now(
                             ZoneId.of("Asia/Kolkata")));
 
-            meetingRepository.save(old);
+            // The replacement uses an IDENTITY insert, which Hibernate can execute immediately.
+            // Flush the end first to release the active-host and active-code unique index entries.
+            meetingRepository.saveAndFlush(old);
 
             System.out.println(
                     "Previous meeting ended for host: "
