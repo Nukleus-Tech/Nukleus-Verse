@@ -44,8 +44,8 @@ public class PhotonCallbackController {
             return parsed.toString().equals(value) ? parsed : null;
         } catch (IllegalArgumentException e) { return null; }
     }
-    private boolean deployment(JsonNode b) {
-        return settings.version.equals(b.path("AppVersion").textValue())
+    private boolean deployment(JsonNode b, String expectedWireVersion) {
+        return expectedWireVersion.equals(b.path("AppVersion").textValue())
             && settings.region.equalsIgnoreCase(b.path("Region").textValue());
     }
     private static ResponseEntity<?> result(boolean accepted,boolean fusion) {
@@ -66,7 +66,7 @@ public class PhotonCallbackController {
             service.leave("fusion",connection,room);
             return result(true,true);
         }
-        if ("create".equals(event) && (!deployment(b) || !room.equals(b.path("RoomName").textValue())
+        if ("create".equals(event) && (!deployment(b, settings.fusionWireVersion) || !room.equals(b.path("RoomName").textValue())
                 || !settings.cloud.equals(b.path("Cloud").asText()))) return result(false,true);
         return result(service.admit("fusion",connection,b.path("AuthCookie").path("proof").textValue(),room,null),true);
     }
@@ -74,7 +74,7 @@ public class PhotonCallbackController {
     @PostMapping("/voice/{event:create|before-join|join|leave|close}")
     public ResponseEntity<?> voice(@PathVariable String event,@RequestHeader(value="X-SecretKey",required=false) String secret,
                                    @RequestBody JsonNode b) {
-        if (!provider(secret,b,false) || !deployment(b)) return result(false,false);
+        if (!provider(secret,b,false) || !deployment(b, settings.voiceWireVersion)) return result(false,false);
         String room=b.path("GameId").asText();
         String type=b.path("Type").asText();
         if ("close".equals(event)) return result("Close".equals(type),false);

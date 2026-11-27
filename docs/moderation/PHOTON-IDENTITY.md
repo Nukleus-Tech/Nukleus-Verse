@@ -2,7 +2,7 @@
 
 ## Status
 
-Local Spring Boot implementation. The backend enables the Photon controllers only with explicit configuration. The local tests use synthetic identities, PostgreSQL, MockMvc and simulated provider callbacks. A staging URL, Dashboard settings, installed Unity SDK versions, topology and device results are pending. Keep the client muted and participant actions disabled whenever identity is unresolved.
+The reported Unity topology is player-hosted Fusion Host/Client. Account selection in the participant list uses `GET /api/meeting/{meetingId}/participants`. Voice playback requires its own verified sender binding and permission. The backend enables Photon routes only with explicit configuration. The automated tests run against synthetic identities, PostgreSQL, MockMvc and simulated provider callbacks. The operator reports a single production deployment. Dashboard configuration, actual wire metadata and device results still require verification.
 
 ## Contract for Unity
 
@@ -34,6 +34,38 @@ Local Spring Boot implementation. The backend enables the Photon controllers onl
 
 The session identifies the reporter/blocker. Reports require verified meeting attendance for both participants. The existing admin report queue receives the same numeric reportId. Reporting does not automatically ban anyone. Personal blocks are durable directed account preferences, and voice exclusion is bilateral whenever either edge exists. A third participant is unaffected. Unblock removes only the caller's edge. Live room membership, account eligibility, the opposite edge and verified identity still apply. Block APIs are account-wide; they require no meeting ID. Self-targets return 400, an unknown block target returns 404, and absent verified membership for reporting returns 403. The caller sees only their own outgoing block list.
 
+## Current build and Cloud Run handoff
+
+| Input | Fusion | Voice |
+| --- | --- | --- |
+| Unity build AppId | `9c9c2ac7-bf26-4414-bfce-44a80c5ac6af` | `fd53a52e-e228-43bd-9c04-d40567a4b3fe` |
+| Expected Custom Auth URL for the existing service | `https://nukleus-verse-backend-407918012309.asia-south1.run.app/api/photon/fusion/auth` | `https://nukleus-verse-backend-407918012309.asia-south1.run.app/api/photon/voice/auth` |
+| Expected webhook base on that same service | `/api/photon/fusion` | `/api/photon/voice` |
+| Cloud Run secret reference | `nukleus-photon-fusion-webhook:1` | `nukleus-photon-voice-webhook:1` |
+
+The shared Unity asset has fixed region `asia` and a blank AppVersion. Both connections apply the region and input AppVersion from their respective tickets. Choose a single explicit ticket AppVersion for this build, then establish its actual wire values on both SDK connections. The flags generator proposes `asia` as the backend region. The `eu` and `stage-1` contract examples above are synthetic.
+
+1. Obtain the exact Fusion cloud identifier and both wire versions for the selected input version. The authenticated Fusion create webhook carries `Cloud`, `Region` and `AppVersion`; the Voice webhook carries `Region` and `AppVersion`. A build diagnostic may report the effective version used on each peer. Use provider support if the cloud identifier or webhook availability cannot be established from existing evidence. Share only these fields and redacted Dashboard settings. Verify both Custom Auth URLs and fail-closed options, all hooks listed below, and Voice `PathBeforeJoin` before opening access.
+2. Check the existing Cloud SQL schema after the session and moderation migrations. This read-only query lists the expected Photon objects. Review the migration and its dependencies separately if anything is missing.
+
+   ```sql
+   SELECT to_regclass('public.photon_meeting_connections') AS connections,
+          to_regclass('public.photon_eligible_sessions') AS eligible_sessions,
+          EXISTS (SELECT 1 FROM pg_trigger
+                  WHERE tgrelid = to_regclass('public.users')
+                    AND tgname = 'photon_forget_left_meeting'
+                    AND tgenabled IN ('O', 'A')) AS leave_trigger_enabled;
+   ```
+
+3. Verify that the Cloud Run **runtime service account** can access both pinned secret versions and that each Photon app is configured with its matching secret. For an approved release, generate the local flags file in PowerShell from the backend root. The four variables below stand for the values collected for this build.
+
+   ```powershell
+   ./tools/moderation/New-PhotonCloudRunFlags.ps1 -FusionCloudId $fusionCloudId -FusionWireVersion $fusionWireVersion -VoiceWireVersion $voiceWireVersion -TicketAppVersion $ticketAppVersion
+   ```
+
+   Review `target/photon-cloud-run-flags.yaml`. The script writes a local file and makes no network calls. Use its update-only maps in the operator's Cloud Run deploy/update step. For a CLI deployment the flag is `--flags-file=target/photon-cloud-run-flags.yaml`. If a trigger already supplies moderation flags, merge both maps by key in that deployment step. A source push alone does not apply local flags. Check which revision receives traffic after rollout.
+4. On the approved revision, create once, request both tickets against that same meeting UUID and check for HTTP 201 on each. Then verify two approved test users can join the same room, matching Voice actor number and published UserId against the same binding, and verify block/unblock and a fresh ticket after reconnect. Record redacted outcomes. Keep unverified audio muted. A ticket 201 by itself establishes only backend issuance.
+
 ## Staging operator handoff
 
 Use separate staging app IDs and a fresh room namespace. Apply the reviewed manual migration `src/main/resources/db/moderation/V20261126_01__photon_meeting_identity.sql` after the existing account-deletion session and moderation migrations. It adds a connection table with cascading foreign keys, a live eligibility view, and a trigger that removes old bindings on user room switches. Existing membership and report history are preserved. Verify verified end-user sessions and moderation first. Set these Spring environment variables in staging only:
@@ -43,7 +75,8 @@ Use separate staging app IDs and a fresh room namespace. Apply the reviewed manu
 | NUKLEUS_PHOTON_ENABLED | true (default is off) |
 | NUKLEUS_PHOTON_FUSION_APP, NUKLEUS_PHOTON_VOICE_APP | distinct staging Photon AppId UUIDs |
 | NUKLEUS_PHOTON_FUSION_SECRET, NUKLEUS_PHOTON_VOICE_SECRET | independent high-entropy webhook secrets, minimum 32 characters, injected from staging's secret store |
-| NUKLEUS_PHOTON_REGION, NUKLEUS_PHOTON_VERSION, NUKLEUS_PHOTON_CLOUD | exact fixed region, wire AppVersion and Fusion Cloud ID used by that deployment |
+| NUKLEUS_PHOTON_REGION, NUKLEUS_PHOTON_VERSION, NUKLEUS_PHOTON_CLOUD | fixed region, ticket input AppVersion and exact Fusion Cloud ID |
+| NUKLEUS_PHOTON_FUSION_WIRE_VERSION, NUKLEUS_PHOTON_VOICE_WIRE_VERSION | exact case-sensitive webhook AppVersion for each app; each defaults to the ticket input version for existing configurations |
 
 - On **each** Dashboard app, enable only the Custom Authentication provider for this identity system. Set the HTTPS URL to `<staging>/api/photon/fusion/auth` or `<staging>/api/photon/voice/auth`. Disable anonymous clients and acceptance when the provider is unavailable. The client's POST body is `{"ticket":"<redacted>"}`. The handler redeems that app's one-time credential and returns Photon Custom Auth `{"ResultCode":1,"UserId":"<fresh UUID>","AuthCookie":{"proof":"<redacted>"}}` or `{"ResultCode":2,"Message":"Denied"}`. Do not expose auth cookies, tickets, secrets or bearers via properties, logs, analytics or crash reports.
 - Fusion Webhooks: base URL `<staging>/api/photon/fusion`; set `WebHookSecret` to the staging Fusion hook secret; enable `WebHookEnableOnCreate`, `WebHookEnableOnJoin`, and `WebHookEnableOnLeave`. Use the server's `X-SecretKey` header. Disable client-selectable alternate callback URLs. `/game/create` checks the assigned UUID, auth cookie, AppId, AppVersion, cloud, region and exact room/game names. Fusion's game ID must be `<cloud>:<region>:<returned-room-name>`. `/game/join` rechecks that canonical game ID. The creator is admitted by create with no subsequent join hook. Denial is HTTP 400. Leave invalidates only the matching connection.

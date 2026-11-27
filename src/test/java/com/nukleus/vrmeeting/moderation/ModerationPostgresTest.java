@@ -127,7 +127,8 @@ class ModerationPostgresTest {
     }
 
 
-    private final PhotonSettings photonConfig=new PhotonSettings(UUID.randomUUID(),UUID.randomUUID(),"eu","stage-1","0",
+    private final PhotonSettings photonConfig=new PhotonSettings(UUID.randomUUID(),UUID.randomUUID(),"eu","stage-1",
+            "test-fusion-wire","test-voice-wire","0",
             UUID.randomUUID().toString(),UUID.randomUUID().toString());
     private final com.fasterxml.jackson.databind.ObjectMapper json=new com.fasterxml.jackson.databind.ObjectMapper();
     private String session(long user) {
@@ -187,7 +188,7 @@ class ModerationPostgresTest {
         var auth=json.readTree(authResult);
         UUID alias=UUID.fromString(auth.path("UserId").asText());
         var body=json.createObjectNode().put("Type","BeforeJoin").put("AppId",photonConfig.voiceApp.toString())
-            .put("Region","EU").put("AppVersion","stage-1").put("GameId",t.roomName()).put("UserId",alias.toString());
+            .put("Region","EU").put("AppVersion","test-voice-wire").put("GameId",t.roomName()).put("UserId",alias.toString());
         body.set("AuthCookie",auth.get("AuthCookie"));
         var before="/api/photon/voice/before-join";
         api.perform(post(before).contentType("application/json").content(body.toString()))
@@ -254,13 +255,17 @@ class ModerationPostgresTest {
                 .put("RoomName",t.roomName()).put("Cloud","0").put("Region","eu").put("AppVersion","other");
         b.putObject("AuthCookie").put("proof",grant.proof());
         assertEquals(400,hooks.fusion("create",photonConfig.fusionSecret,b).getStatusCode().value());
-        b.put("AppVersion","stage-1");
+        b.put("AppVersion","test-voice-wire");
+        assertEquals(400,hooks.fusion("create",photonConfig.fusionSecret,b).getStatusCode().value());
+        b.put("AppVersion","test-fusion-wire");
         assertEquals(200,hooks.fusion("create",photonConfig.fusionSecret,b).getStatusCode().value());
         var v=p.ticket(room,"voice",first);
         var old=p.redeem("voice",v.ticket()).orElseThrow();
         b.put("UserId",old.id().toString()).put("AppId",photonConfig.voiceApp.toString())
             .put("Type","Create").put("GameId",v.roomName()).put("ActorNr",1);
         b.putObject("AuthCookie").put("proof",old.proof());
+        assertEquals(Map.of("ResultCode",1,"Message","Denied"),hooks.voice("create",photonConfig.voiceSecret,b).getBody());
+        b.put("AppVersion","test-voice-wire");
         assertEquals(Map.of("ResultCode",0),hooks.voice("create",photonConfig.voiceSecret,b).getBody());
         b.put("Type","Leave");
         assertEquals(Map.of("ResultCode",0),hooks.voice("leave",photonConfig.voiceSecret,b).getBody());
@@ -483,6 +488,14 @@ class ModerationPostgresTest {
         secured.perform(get(PARTICIPANTS).header("Authorization",fresh)).andExpect(status().isOk())
             .andExpect(jsonPath("$.participants.length()").value(2));
         String ticketPath="/api/meeting/"+ROOM+"/photon/tickets";
+        for (String channel : List.of("fusion","voice")) {
+            secured.perform(post(ticketPath).header("Authorization",fresh).contentType("application/json")
+                .content(json.writeValueAsBytes(Map.of("channel",channel))))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.channel").value(channel))
+                .andExpect(jsonPath("$.roomName").value("nv-"+channel+"-"+ROOM))
+                .andExpect(jsonPath("$.region").value("eu")).andExpect(jsonPath("$.appVersion").value("stage-1"))
+                .andExpect(jsonPath("$.ticket").isString()).andExpect(jsonPath("$.expiresAt").exists());
+        }
         var clientTicket=secured.perform(post(ticketPath).header("Authorization",fresh).contentType("application/json")
             .content("{\"channel\":\"voice\",\"userId\":4}")).andExpect(status().isCreated())
             .andReturn().getResponse().getContentAsString();

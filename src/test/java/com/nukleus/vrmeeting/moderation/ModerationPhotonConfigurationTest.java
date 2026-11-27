@@ -1,0 +1,53 @@
+package com.nukleus.vrmeeting.moderation;
+
+import java.util.Map;
+import java.util.UUID;
+import org.junit.jupiter.api.Test;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.core.env.SystemEnvironmentPropertySource;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+
+class ModerationPhotonConfigurationTest {
+    private final ApplicationContextRunner context = new ApplicationContextRunner()
+        .withInitializer(app -> app.getBeanFactory().registerSingleton(
+            "photonIdentityService", mock(PhotonIdentityService.class)))
+        .withUserConfiguration(PhotonSettings.class, PhotonClientController.class, PhotonCallbackController.class);
+
+    @Test void ticketAndCallbackControllersAreAbsentByDefault() {
+        context.run(app -> {
+            assertThat(app).doesNotHaveBean(PhotonClientController.class);
+            assertThat(app).doesNotHaveBean(PhotonCallbackController.class);
+        });
+    }
+
+    @Test void cloudRunVariableNamesEnableRoutesAndAllowIndependentWireVersions() {
+        var enabled = context.withInitializer(app -> app.getEnvironment().getPropertySources().addFirst(
+            new SystemEnvironmentPropertySource("syntheticPhoton", Map.of(
+                "NUKLEUS_PHOTON_ENABLED", "true",
+                "NUKLEUS_PHOTON_FUSION_APP", UUID.randomUUID().toString(),
+                "NUKLEUS_PHOTON_VOICE_APP", UUID.randomUUID().toString(),
+                "NUKLEUS_PHOTON_REGION", "asia",
+                "NUKLEUS_PHOTON_VERSION", "test-input",
+                "NUKLEUS_PHOTON_CLOUD", "test",
+                "NUKLEUS_PHOTON_FUSION_SECRET", UUID.randomUUID().toString(),
+                "NUKLEUS_PHOTON_VOICE_SECRET", UUID.randomUUID().toString()
+            ))));
+        enabled.run(app -> {
+            assertThat(app).hasSingleBean(PhotonClientController.class).hasSingleBean(PhotonCallbackController.class);
+            var settings = app.getBean(PhotonSettings.class);
+            assertThat(settings.fusionWireVersion).isEqualTo("test-input");
+            assertThat(settings.voiceWireVersion).isEqualTo("test-input");
+        });
+        enabled.withInitializer(app -> app.getEnvironment().getPropertySources().addFirst(
+            new SystemEnvironmentPropertySource("syntheticWireVersions", Map.of(
+                "NUKLEUS_PHOTON_FUSION_WIRE_VERSION", "test-input_F",
+                "NUKLEUS_PHOTON_VOICE_WIRE_VERSION", "test-input_V"
+            )))).run(app -> {
+                var settings = app.getBean(PhotonSettings.class);
+                assertThat(settings.version).isEqualTo("test-input");
+                assertThat(settings.fusionWireVersion).isEqualTo("test-input_F");
+                assertThat(settings.voiceWireVersion).isEqualTo("test-input_V");
+            });
+    }
+}
