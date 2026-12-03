@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.*;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.*;
 import org.springframework.web.bind.annotation.*;
@@ -12,6 +14,7 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/api/photon")
 @ConditionalOnProperty(name="nukleus.photon.enabled", havingValue="true")
 public class PhotonCallbackController {
+    private static final Logger log = LoggerFactory.getLogger(PhotonCallbackController.class);
     private final PhotonIdentityService service;
     private final PhotonSettings settings;
     PhotonCallbackController(PhotonIdentityService service, PhotonSettings settings) {
@@ -53,11 +56,33 @@ public class PhotonCallbackController {
                 : Map.of("ResultCode",1,"Message","Denied"));
     }
 
+    private boolean safeProbeVersion(JsonNode body) {
+        String version = body.path("AppVersion").textValue();
+        return settings.region.equalsIgnoreCase(body.path("Region").textValue())
+                && version != null && version.matches("[A-Za-z0-9._+:-]{1,96}");
+    }
+
+    private void observeFusionCreate(JsonNode body, UUID connection) {
+        String room = body.path("RoomName").asText("");
+        String cloud = body.path("Cloud").textValue();
+        if (connection == null || !safeProbeVersion(body) || cloud == null || !cloud.matches("[A-Za-z0-9-]{1,64}")) return;
+        String[] game = body.path("GameId").asText("").split(":", 3);
+        if (game.length != 3 || !game[0].matches("[A-Za-z0-9-]{1,64}")
+                || !settings.region.equalsIgnoreCase(game[1]) || !room.equals(game[2])) return;
+        if (service.consumeProbe("fusion", connection, body.path("AuthCookie").path("proof").textValue(), room))
+            log.info("Photon deployment observation channel=fusion region={} wireVersion={} cloud={} gameCloud={}",
+                    settings.region, body.path("AppVersion").textValue(), cloud, game[0]);
+    }
+
     @PostMapping("/fusion/game/{event:create|join|leave}")
     public ResponseEntity<?> fusion(@PathVariable String event,@RequestHeader(value="X-SecretKey",required=false) String secret,
                                     @RequestBody JsonNode b) {
         if (!provider(secret,b,true)) return result(false,true);
         UUID connection=id(b);
+        if (settings.observeFusion) {
+            if ("create".equals(event)) observeFusionCreate(b, connection);
+            return result(false,true);
+        }
         String prefix=settings.cloud+":"+settings.region+":";
         String game=b.path("GameId").asText();
         if (connection==null || !game.startsWith(prefix)) return result(false,true);
@@ -74,7 +99,20 @@ public class PhotonCallbackController {
     @PostMapping("/voice/{event:create|before-join|join|leave|close}")
     public ResponseEntity<?> voice(@PathVariable String event,@RequestHeader(value="X-SecretKey",required=false) String secret,
                                    @RequestBody JsonNode b) {
-        if (!provider(secret,b,false) || !deployment(b, settings.voiceWireVersion)) return result(false,false);
+        if (!provider(secret,b,false)) return result(false,false);
+        if (settings.observeVoice) {
+            if ("create".equals(event) && "Create".equals(b.path("Type").textValue())
+                    && b.path("ActorNr").isIntegralNumber() && b.path("ActorNr").canConvertToInt()
+                    && b.path("ActorNr").intValue() == 1 && safeProbeVersion(b)) {
+                UUID connection = id(b);
+                if (connection != null && service.consumeProbe("voice", connection,
+                        b.path("AuthCookie").path("proof").textValue(), b.path("GameId").asText("")))
+                    log.info("Photon deployment observation channel=voice region={} wireVersion={}",
+                            settings.region, b.path("AppVersion").textValue());
+            }
+            return result(false,false);
+        }
+        if (!deployment(b, settings.voiceWireVersion)) return result(false,false);
         String room=b.path("GameId").asText();
         String type=b.path("Type").asText();
         if ("close".equals(event)) return result("Close".equals(type),false);

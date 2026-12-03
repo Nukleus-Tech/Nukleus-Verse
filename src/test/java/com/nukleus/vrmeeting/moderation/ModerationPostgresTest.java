@@ -129,7 +129,7 @@ class ModerationPostgresTest {
 
     private final PhotonSettings photonConfig=new PhotonSettings(UUID.randomUUID(),UUID.randomUUID(),"eu","stage-1",
             "test-fusion-wire","test-voice-wire","0",
-            UUID.randomUUID().toString(),UUID.randomUUID().toString());
+            UUID.randomUUID().toString(),UUID.randomUUID().toString(),0);
     private final com.fasterxml.jackson.databind.ObjectMapper json=new com.fasterxml.jackson.databind.ObjectMapper();
     private String session(long user) {
         String raw="nv1_"+Base64.getUrlEncoder().withoutPadding().encodeToString(
@@ -277,6 +277,67 @@ class ModerationPostgresTest {
         assertTrue(p.roster(room,second).stream().anyMatch(binding->binding.photonUserId().equals(newer.id())
             && binding.userId()==2 && binding.voiceActorNumber()==1));
         assertTrue(p.roster(room,second).stream().noneMatch(binding->binding.photonUserId().equals(old.id())));
+    }
+
+    @Test
+    @org.junit.jupiter.api.extension.ExtendWith(org.springframework.boot.test.system.OutputCaptureExtension.class)
+    void probeUsesOnlyTestAccountEvidenceAndAlwaysDeniesUnpinnedChannels(
+            org.springframework.boot.test.system.CapturedOutput output) {
+        var cfg = new PhotonSettings(photonConfig.fusionApp, photonConfig.voiceApp, "asia", "nv-1",
+                "", "", "", photonConfig.fusionSecret, photonConfig.voiceSecret, 1);
+        var p = new PhotonIdentityService(jdbc, service, cfg);
+        var hooks = new PhotonCallbackController(p, cfg);
+        var meeting = UUID.fromString(ROOM);
+        String bearer = session(1);
+        String other = session(2);
+        actor.set(2L);
+        assertThrows(AccountDeletionException.class, () -> p.ticket(meeting,"fusion",other));
+        actor.set(1L);
+        var ticket = p.ticket(meeting,"fusion",bearer);
+        var grant = p.redeem("fusion",ticket.ticket()).orElseThrow();
+        var body = json.createObjectNode().put("AppId",cfg.fusionApp.toString()).put("Region","asia")
+                .put("AppVersion","nv-1_F").put("Cloud","sample").put("RoomName",ticket.roomName())
+                .put("GameId","sample:asia:"+ticket.roomName()).put("UserId",grant.id().toString());
+        body.putObject("AuthCookie").put("proof", "incorrect");
+        assertEquals(400,hooks.fusion("create",cfg.fusionSecret,body).getStatusCode().value());
+        body.putObject("AuthCookie").put("proof",grant.proof());
+        assertEquals(400,hooks.fusion("create",cfg.voiceSecret,body).getStatusCode().value());
+        assertEquals(400,hooks.fusion("join",cfg.fusionSecret,body).getStatusCode().value());
+        assertFalse(output.getAll().contains("channel=fusion region=asia wireVersion="));
+        assertEquals(400,hooks.fusion("create",cfg.fusionSecret,body).getStatusCode().value());
+        assertEquals(400,hooks.fusion("create",cfg.fusionSecret,body).getStatusCode().value());
+        String fusionRecord = "channel=fusion region=asia wireVersion=nv-1_F cloud=sample gameCloud=sample";
+        assertTrue(output.getAll().contains(fusionRecord));
+        assertEquals(output.getAll().indexOf(fusionRecord), output.getAll().lastIndexOf(fusionRecord));
+        assertTrue(p.redeem("fusion",ticket.ticket()).isEmpty());
+        assertTrue(p.roster(meeting,bearer).isEmpty());
+
+        var secondPhase = new PhotonSettings(cfg.fusionApp, cfg.voiceApp, "asia", "nv-1",
+                "nv-1_F", "", "sample", cfg.fusionSecret, cfg.voiceSecret, 1);
+        var phaseService = new PhotonIdentityService(jdbc, service, secondPhase);
+        var phaseHooks = new PhotonCallbackController(phaseService, secondPhase);
+        var fresh = phaseService.ticket(meeting,"fusion",bearer);
+        var freshGrant = phaseService.redeem("fusion", fresh.ticket()).orElseThrow();
+        body.put("UserId",freshGrant.id().toString());
+        body.putObject("AuthCookie").put("proof",freshGrant.proof());
+        body.put("AppVersion","wrong");
+        assertEquals(400,phaseHooks.fusion("create",cfg.fusionSecret,body).getStatusCode().value());
+        body.put("AppVersion","nv-1_F");
+        assertEquals(200,phaseHooks.fusion("create",cfg.fusionSecret,body).getStatusCode().value());
+
+        var voice = phaseService.ticket(meeting,"voice",bearer);
+        var voiceGrant = phaseService.redeem("voice",voice.ticket()).orElseThrow();
+        body.put("Type","Create").put("ActorNr",1).put("GameId",voice.roomName())
+                .put("AppVersion","nv-1_V").put("AppId",cfg.voiceApp.toString())
+                .put("UserId",voiceGrant.id().toString());
+        body.putObject("AuthCookie").put("proof",voiceGrant.proof());
+        assertEquals(Map.of("ResultCode",1,"Message","Denied"),
+                phaseHooks.voice("create",cfg.voiceSecret,body).getBody());
+        assertTrue(output.getAll().contains("channel=voice region=asia wireVersion=nv-1_V"));
+        assertEquals(List.of("fusion"),phaseService.roster(meeting,bearer).stream()
+                .map(PhotonIdentityService.Binding::channel).toList());
+        assertFalse(output.getAll().contains(voiceGrant.proof()));
+        assertFalse(output.getAll().contains(voice.ticket()));
     }
 
     @AfterAll void shutdown() throws Exception {

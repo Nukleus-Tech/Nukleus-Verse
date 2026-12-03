@@ -2,15 +2,26 @@
 # Inputs must come from the same build, AppIds and ticket AppVersion.
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidatePattern('^[A-Za-z0-9-]+$')][string]$FusionCloudId,
-    [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$FusionWireVersion,
-    [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$VoiceWireVersion,
+    [string]$FusionCloudId = '',
+    [string]$FusionWireVersion = '',
+    [string]$VoiceWireVersion = '',
     [Parameter(Mandatory)][ValidatePattern('^[A-Za-z0-9._-]+$')][string]$TicketAppVersion,
-    [ValidatePattern('^[a-z0-9-]+$')][string]$Region = 'asia'
+    [ValidatePattern('^[a-z0-9-]+$')][string]$Region = 'asia',
+    [ValidateRange(0,[long]::MaxValue)][long]$ProbeUser = 0
 )
 
 $ErrorActionPreference = 'Stop'
+if ($FusionCloudId -and $FusionCloudId -notmatch '^[A-Za-z0-9-]+$') {
+    throw 'Invalid Fusion Cloud identifier.'
+}
+if ([bool]$FusionCloudId -ne [bool]$FusionWireVersion) {
+    throw 'Provide the observed Fusion Cloud ID and wire version together.'
+}
+if ($ProbeUser -eq 0 -and (-not $FusionCloudId -or -not $VoiceWireVersion)) {
+    throw 'Normal release requires verified Fusion and Voice settings.'
+}
 foreach ($wire in @($FusionWireVersion, $VoiceWireVersion)) {
+    if ($ProbeUser -gt 0 -and $wire.Length -eq 0) { continue }
     if ([string]::IsNullOrWhiteSpace($wire) -or $wire -ne $wire.Trim()) {
         throw 'Pass the exact nonblank AppVersion reported on each connection.'
     }
@@ -24,6 +35,7 @@ if ($FusionCloudId -in @($fusionApp, $voiceApp)) {
 $flags = [ordered]@{
     '--update-env-vars' = [ordered]@{
         NUKLEUS_PHOTON_ENABLED = 'true'
+        NUKLEUS_PHOTON_PROBE_USER = [string]$ProbeUser
         NUKLEUS_PHOTON_FUSION_APP = $fusionApp
         NUKLEUS_PHOTON_VOICE_APP = $voiceApp
         NUKLEUS_PHOTON_REGION = $Region
@@ -40,7 +52,8 @@ $flags = [ordered]@{
 
 $folder = Join-Path $PSScriptRoot '../../target'
 $null = New-Item -ItemType Directory -Force -Path $folder
-$output = Join-Path (Resolve-Path $folder) 'photon-cloud-run-flags.yaml'
+$name = if ($ProbeUser -gt 0) { 'photon-probe-flags.yaml' } else { 'photon-cloud-run-flags.yaml' }
+$output = Join-Path (Resolve-Path $folder) $name
 # JSON mappings are valid YAML. Preserve literal version strings and omit a UTF-8 BOM.
 [System.IO.File]::WriteAllText($output, ($flags | ConvertTo-Json -Depth 3), [System.Text.UTF8Encoding]::new($false))
 Write-Output $output

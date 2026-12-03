@@ -49,6 +49,8 @@ final class PhotonIdentityService {
 
     Ticket ticket(UUID meeting,String channel,String bearer) {
         long user=moderation.caller();
+        if (settings.probeUser != 0 && user != settings.probeUser)
+            throw ModerationService.error(HttpStatus.FORBIDDEN,"PHOTON_TEST_ACCOUNT_REQUIRED");
         if (!channel(channel)) throw ModerationService.error(HttpStatus.BAD_REQUEST,"INVALID_CHANNEL");
         String secret=randomSecret();
         var times=jdbc.query("""
@@ -69,10 +71,21 @@ final class PhotonIdentityService {
         if (!channel(channel) || ticket==null || !ticket.matches("[A-Za-z0-9_-]{43}")) return Optional.empty();
         String proof=randomSecret();
         return jdbc.query("""
-            update photon_meeting_connections c set cookie_hash=? where channel=? and ticket_hash=?
+            update photon_meeting_connections c set cookie_hash=? where channel=? and ticket_hash=? and (?=0 or c.user_id=?)
             and cookie_hash is null and redeem_by>clock_timestamp() and
             """+ELIGIBLE+" returning photon_id",(rs,i)->new Admission(rs.getObject(1,UUID.class),proof),
-            JdbcSessionAuthority.digest(proof),channel,JdbcSessionAuthority.digest(ticket)).stream().findFirst();
+            JdbcSessionAuthority.digest(proof),channel,JdbcSessionAuthority.digest(ticket),
+            settings.probeUser,settings.probeUser).stream().findFirst();
+    }
+
+    // Consume a diagnostic credential once without ever admitting it or publishing a binding.
+    boolean consumeProbe(String channel, UUID id, String proof, String room) {
+        if (settings.probeUser <= 0 || !validProof(proof)) return false;
+        return jdbc.update("""
+            delete from photon_meeting_connections c where channel=? and photon_id=? and user_id=?
+            and cookie_hash=? and not admitted and redeem_by>clock_timestamp()
+            and ('nv-' || channel || '-' || meeting_id)=? and
+            """+ELIGIBLE, channel, id, settings.probeUser, JdbcSessionAuthority.digest(proof), room)==1;
     }
 
     boolean admit(String channel,UUID id,String proof,String room,Integer actor) {
@@ -80,15 +93,15 @@ final class PhotonIdentityService {
         return jdbc.update("""
             update photon_meeting_connections c set admitted=true,voice_actor=?
             where channel=? and photon_id=? and cookie_hash=? and not admitted and redeem_by>clock_timestamp()
-            and ('nv-' || channel || '-' || meeting_id)=? and
-            """+ELIGIBLE,actor,channel,id,JdbcSessionAuthority.digest(proof),room)==1;
+            and ('nv-' || channel || '-' || meeting_id)=? and (?=0 or c.user_id=?) and
+            """+ELIGIBLE,actor,channel,id,JdbcSessionAuthority.digest(proof),room,settings.probeUser,settings.probeUser)==1;
     }
 
     boolean bindVoiceActor(UUID id,String room,int actor) {
         return actor>0 && jdbc.update("""
             update photon_meeting_connections c set voice_actor=? where photon_id=? and channel='voice' and admitted
-            and (voice_actor is null or voice_actor=?) and ('nv-voice-' || meeting_id)=? and
-            """+ELIGIBLE,actor,id,actor,room)==1;
+            and (voice_actor is null or voice_actor=?) and ('nv-voice-' || meeting_id)=? and (?=0 or c.user_id=?) and
+            """+ELIGIBLE,actor,id,actor,room,settings.probeUser,settings.probeUser)==1;
     }
 
     void leave(String channel,UUID id,String room) {

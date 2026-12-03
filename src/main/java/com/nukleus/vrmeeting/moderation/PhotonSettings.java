@@ -11,19 +11,28 @@ final class PhotonSettings {
     final UUID fusionApp, voiceApp;
     final String region, version, cloud, fusionSecret, voiceSecret;
     final String fusionWireVersion, voiceWireVersion;
+    final long probeUser;
+    final boolean observeFusion, observeVoice;
     PhotonSettings(@Value("${nukleus.photon.fusion.app}") UUID fusionApp,
                    @Value("${nukleus.photon.voice.app}") UUID voiceApp,
                    @Value("${nukleus.photon.region}") String region,
                    @Value("${nukleus.photon.version}") String version,
-                   @Value("${nukleus.photon.fusion.wire.version:${nukleus.photon.version}}") String fusionWireVersion,
-                   @Value("${nukleus.photon.voice.wire.version:${nukleus.photon.version}}") String voiceWireVersion,
-                   @Value("${nukleus.photon.cloud}") String cloud,
+                   @Value("${nukleus.photon.fusion.wire.version:#{null}}") String fusionWireVersion,
+                   @Value("${nukleus.photon.voice.wire.version:#{null}}") String voiceWireVersion,
+                   @Value("${nukleus.photon.cloud:}") String cloud,
                    @Value("${nukleus.photon.fusion.secret}") String fusionSecret,
-                   @Value("${nukleus.photon.voice.secret}") String voiceSecret) {
+                   @Value("${nukleus.photon.voice.secret}") String voiceSecret,
+                   @Value("${nukleus.photon.probe.user:0}") long probeUser) {
+        this.probeUser = probeUser;
+        if (fusionWireVersion == null) fusionWireVersion = probeUser == 0 ? version : "";
+        if (voiceWireVersion == null) voiceWireVersion = probeUser == 0 ? version : "";
+        observeFusion = probeUser > 0 && cloud.isEmpty() && fusionWireVersion.isEmpty();
+        observeVoice = probeUser > 0 && voiceWireVersion.isEmpty();
         if (fusionApp.equals(voiceApp) || fusionSecret.length()<32 || voiceSecret.length()<32
                 || fusionSecret.equals(voiceSecret) || !region.matches("[a-z0-9-]+")
-                || !cloud.matches("[a-zA-Z0-9-]+") || !version.matches("[a-zA-Z0-9._-]+")
-                || fusionWireVersion.isBlank() || voiceWireVersion.isBlank())
+                || probeUser < 0 || !version.matches("[a-zA-Z0-9._-]+")
+                || (!observeFusion && (!cloud.matches("[a-zA-Z0-9-]+") || fusionWireVersion.isBlank()))
+                || (!observeVoice && voiceWireVersion.isBlank()))
             throw new IllegalArgumentException("Invalid Photon app, room scope or callback configuration");
         this.fusionApp=fusionApp; this.voiceApp=voiceApp; this.region=region; this.version=version;
         this.cloud=cloud; this.fusionSecret=fusionSecret; this.voiceSecret=voiceSecret;
