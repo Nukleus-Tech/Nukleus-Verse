@@ -62,16 +62,31 @@ public class PhotonCallbackController {
                 && version != null && version.matches("[A-Za-z0-9._+:-]{1,96}");
     }
 
+    private record FusionGame(String cloud, String room) {}
+
+    private FusionGame fusionGame(JsonNode body) {
+        String[] parts = body.path("GameId").asText("").split(":", 3);
+        if (parts.length != 3 || !parts[0].matches("[A-Za-z0-9-]{1,64}")
+                || !parts[1].matches("[A-Za-z0-9-]+") || !settings.region.equalsIgnoreCase(parts[1])
+                || parts[2].isEmpty()) return null;
+        return new FusionGame(parts[0], parts[2]);
+    }
+
     private void observeFusionCreate(JsonNode body, UUID connection) {
         String room = body.path("RoomName").asText("");
         String cloud = body.path("Cloud").textValue();
         if (connection == null || !safeProbeVersion(body) || cloud == null || !cloud.matches("[A-Za-z0-9-]{1,64}")) return;
-        String[] game = body.path("GameId").asText("").split(":", 3);
-        if (game.length != 3 || !game[0].matches("[A-Za-z0-9-]{1,64}")
-                || !settings.region.equalsIgnoreCase(game[1]) || !room.equals(game[2])) return;
+        FusionGame game = fusionGame(body);
+        if (game == null || !room.equals(game.room())) return;
         if (service.consumeProbe("fusion", connection, body.path("AuthCookie").path("proof").textValue(), room))
             log.info("Photon deployment observation channel=fusion region={} wireVersion={} cloud={} gameCloud={}",
-                    settings.region, body.path("AppVersion").textValue(), cloud, game[0]);
+                    settings.region, body.path("AppVersion").textValue(), cloud, game.cloud());
+    }
+
+    private ResponseEntity<?> denyFusion(String event, String reason) {
+        if (settings.probeUser > 0)
+            log.info("Photon admission denied channel=fusion event={} reason={}", event, reason);
+        return result(false,true);
     }
 
     @PostMapping("/fusion/game/{event:create|join|leave}")
@@ -83,17 +98,23 @@ public class PhotonCallbackController {
             if ("create".equals(event)) observeFusionCreate(b, connection);
             return result(false,true);
         }
-        String prefix=settings.cloud+":"+settings.region+":";
-        String game=b.path("GameId").asText();
-        if (connection==null || !game.startsWith(prefix)) return result(false,true);
-        String room=game.substring(prefix.length());
+        if (connection == null) return denyFusion(event, "connection_id");
+        FusionGame game = fusionGame(b);
+        if (game == null) return denyFusion(event, "game_format_or_region");
+        if (!settings.cloud.equals(game.cloud())) return denyFusion(event, "game_cloud");
         if ("leave".equals(event)) {
-            service.leave("fusion",connection,room);
+            service.leave("fusion", connection, game.room());
             return result(true,true);
         }
-        if ("create".equals(event) && (!deployment(b, settings.fusionWireVersion) || !room.equals(b.path("RoomName").textValue())
-                || !settings.cloud.equals(b.path("Cloud").asText()))) return result(false,true);
-        return result(service.admit("fusion",connection,b.path("AuthCookie").path("proof").textValue(),room,null),true);
+        if ("create".equals(event)) {
+            if (!settings.region.equalsIgnoreCase(b.path("Region").textValue())) return denyFusion(event, "region");
+            if (!settings.fusionWireVersion.equals(b.path("AppVersion").textValue())) return denyFusion(event, "wire_version");
+            if (!settings.cloud.equals(b.path("Cloud").textValue())) return denyFusion(event, "cloud");
+            if (!game.room().equals(b.path("RoomName").textValue())) return denyFusion(event, "room");
+        }
+        if (!service.admit("fusion", connection, b.path("AuthCookie").path("proof").textValue(), game.room(), null))
+            return denyFusion(event, "grant_or_membership");
+        return result(true,true);
     }
 
     @PostMapping("/voice/{event:create|before-join|join|leave|close}")

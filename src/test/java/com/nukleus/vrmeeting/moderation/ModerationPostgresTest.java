@@ -323,6 +323,13 @@ class ModerationPostgresTest {
         body.put("AppVersion","wrong");
         assertEquals(400,phaseHooks.fusion("create",cfg.fusionSecret,body).getStatusCode().value());
         body.put("AppVersion","nv-1_F");
+        body.put("GameId","SAMPLE:ASIA:"+fresh.roomName());
+        assertEquals(400,phaseHooks.fusion("create",cfg.fusionSecret,body).getStatusCode().value());
+        body.put("GameId","sample:us:"+fresh.roomName());
+        assertEquals(400,phaseHooks.fusion("create",cfg.fusionSecret,body).getStatusCode().value());
+        body.put("GameId","sample:ASIA:"+fresh.roomName()+"x");
+        assertEquals(400,phaseHooks.fusion("create",cfg.fusionSecret,body).getStatusCode().value());
+        body.put("GameId","sample:ASIA:"+fresh.roomName());
         assertEquals(200,phaseHooks.fusion("create",cfg.fusionSecret,body).getStatusCode().value());
 
         var voice = phaseService.ticket(meeting,"voice",bearer);
@@ -338,6 +345,21 @@ class ModerationPostgresTest {
                 .map(PhotonIdentityService.Binding::channel).toList());
         assertFalse(output.getAll().contains(voiceGrant.proof()));
         assertFalse(output.getAll().contains(voice.ticket()));
+
+        body.put("AppId", cfg.fusionApp.toString()).put("UserId",freshGrant.id().toString())
+                .put("GameId","sample:aSiA:"+fresh.roomName());
+        assertEquals(200,phaseHooks.fusion("leave",cfg.fusionSecret,body).getStatusCode().value());
+        assertTrue(phaseService.roster(meeting,bearer).isEmpty());
+        var joinTicket = phaseService.ticket(meeting,"fusion",bearer);
+        var joinGrant = phaseService.redeem("fusion",joinTicket.ticket()).orElseThrow();
+        body.put("UserId",joinGrant.id().toString());
+        body.putObject("AuthCookie").put("proof",joinGrant.proof());
+        assertEquals(200,phaseHooks.fusion("join",cfg.fusionSecret,body).getStatusCode().value());
+        assertEquals(400,phaseHooks.fusion("join",cfg.fusionSecret,body).getStatusCode().value());
+        assertTrue(output.getAll().contains("event=create reason=game_format_or_region"));
+        assertTrue(output.getAll().contains("event=join reason=grant_or_membership"));
+        assertFalse(output.getAll().contains(joinGrant.proof()));
+        assertFalse(output.getAll().contains(joinTicket.ticket()));
     }
 
     @AfterAll void shutdown() throws Exception {
