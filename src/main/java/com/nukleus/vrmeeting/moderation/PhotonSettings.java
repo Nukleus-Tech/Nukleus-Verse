@@ -12,6 +12,7 @@ final class PhotonSettings {
     final String region, version, cloud, fusionSecret, voiceSecret;
     final String fusionWireVersion, voiceWireVersion;
     final long probeUser;
+    final long fusionProbeUser;
     final boolean observeFusion, observeVoice;
     PhotonSettings(@Value("${nukleus.photon.fusion.app}") UUID fusionApp,
                    @Value("${nukleus.photon.voice.app}") UUID voiceApp,
@@ -22,8 +23,12 @@ final class PhotonSettings {
                    @Value("${nukleus.photon.cloud:}") String cloud,
                    @Value("${nukleus.photon.fusion.secret}") String fusionSecret,
                    @Value("${nukleus.photon.voice.secret}") String voiceSecret,
-                   @Value("${nukleus.photon.probe.user:0}") long probeUser) {
+                   @Value("${nukleus.photon.probe.user:0}") long probeUser,
+                   @Value("${nukleus.photon.fusion.all.members:false}") boolean fusionAllMembers) {
         this.probeUser = probeUser;
+        if (fusionAllMembers && (cloud.isBlank() || fusionWireVersion == null || fusionWireVersion.isBlank()))
+            throw new IllegalArgumentException("General Fusion access requires explicit cloud and wire version");
+        this.fusionProbeUser = fusionAllMembers ? 0 : probeUser;
         if (fusionWireVersion == null) fusionWireVersion = probeUser == 0 ? version : "";
         if (voiceWireVersion == null) voiceWireVersion = probeUser == 0 ? version : "";
         observeFusion = probeUser > 0 && cloud.isEmpty() && fusionWireVersion.isEmpty();
@@ -38,6 +43,10 @@ final class PhotonSettings {
         this.cloud=cloud; this.fusionSecret=fusionSecret; this.voiceSecret=voiceSecret;
         this.fusionWireVersion=fusionWireVersion; this.voiceWireVersion=voiceWireVersion;
     }
+    long requiredProbeUser(String channel) {
+        return "fusion".equals(channel) ? fusionProbeUser : probeUser;
+    }
+
     static String room(String meeting, String channel) { return "nv-" + channel + "-" + meeting; }
 }
 

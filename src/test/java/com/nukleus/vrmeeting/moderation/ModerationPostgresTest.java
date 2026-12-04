@@ -129,7 +129,7 @@ class ModerationPostgresTest {
 
     private final PhotonSettings photonConfig=new PhotonSettings(UUID.randomUUID(),UUID.randomUUID(),"eu","stage-1",
             "test-fusion-wire","test-voice-wire","0",
-            UUID.randomUUID().toString(),UUID.randomUUID().toString(),0);
+            UUID.randomUUID().toString(),UUID.randomUUID().toString(),0,false);
     private final com.fasterxml.jackson.databind.ObjectMapper json=new com.fasterxml.jackson.databind.ObjectMapper();
     private String session(long user) {
         String raw="nv1_"+Base64.getUrlEncoder().withoutPadding().encodeToString(
@@ -218,6 +218,51 @@ class ModerationPostgresTest {
         assertTrue(p.roster(room,observer).isEmpty());
     }
 
+    @Test void membersCanHostAndJoinFusionWhileVoiceStaysWithOneTestAccount() throws Exception {
+        var cfg = new PhotonSettings(photonConfig.fusionApp, photonConfig.voiceApp, "asia", "nv-1",
+                "nv-1", "", "testCloud", photonConfig.fusionSecret, photonConfig.voiceSecret, 3, true);
+        var p = new PhotonIdentityService(jdbc, service, cfg);
+        var api = MockMvcBuilders.standaloneSetup(new PhotonClientController(p), new PhotonCallbackController(p,cfg))
+                .setControllerAdvice(new ModerationErrors()).build();
+        String url = "/api/meeting/" + ROOM + "/photon/tickets";
+        String expectedRoom = "nv-fusion-" + ROOM;
+        var meeting = UUID.fromString(ROOM);
+        for (long user : List.of(1L, 2L)) {
+            actor.set(user);
+            String bearer = session(user);
+            var issued = api.perform(post(url).header("Authorization",bearer).contentType("application/json")
+                    .content("{\"channel\":\"fusion\"}")).andExpect(status().isCreated())
+                    .andExpect(jsonPath("$.roomName").value(expectedRoom)).andReturn().getResponse();
+            String ticket = json.readTree(issued.getContentAsString()).path("ticket").asText();
+            assertTrue(p.redeem("voice",ticket).isEmpty());
+            var redeemed = api.perform(post("/api/photon/fusion/auth").contentType("application/json")
+                    .content(json.writeValueAsBytes(Map.of("ticket",ticket)))).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.ResultCode").value(1)).andReturn().getResponse();
+            var auth = json.readTree(redeemed.getContentAsString());
+            var hook = json.createObjectNode().put("UserId",auth.path("UserId").asText())
+                    .put("AppId",cfg.fusionApp.toString()).put("GameId","testCloud:ASIA:" + expectedRoom);
+            hook.set("AuthCookie",auth.path("AuthCookie"));
+            String event = user == 1 ? "create" : "join";
+            if (user == 1) hook.put("RoomName",expectedRoom).put("Cloud","testCloud")
+                    .put("AppVersion","nv-1").put("Region","asia");
+            api.perform(post("/api/photon/fusion/game/" + event).header("X-SecretKey",cfg.fusionSecret)
+                    .contentType("application/json").content(hook.toString())).andExpect(status().isOk());
+            api.perform(post(url).header("Authorization",bearer).contentType("application/json")
+                    .content("{\"channel\":\"voice\"}")).andExpect(status().isForbidden())
+                    .andExpect(jsonPath("$.code").value("PHOTON_TEST_ACCOUNT_REQUIRED"));
+            assertTrue(p.redeem("fusion",ticket).isEmpty());
+        }
+        actor.set(2L);
+        assertEquals(List.of(1L,2L), p.roster(meeting,session(2)).stream()
+                .map(PhotonIdentityService.Binding::userId).toList());
+        actor.set(3L);
+        var voice = p.ticket(meeting,"voice",session(3));
+        assertTrue(p.redeem("voice",voice.ticket()).isPresent());
+        actor.set(4L);
+        var denied = assertThrows(AccountDeletionException.class, () -> p.ticket(meeting,"fusion",session(4)));
+        assertEquals("ACTIVE_MEMBERSHIP_REQUIRED",denied.getCode());
+    }
+
     @Test void expiredTicketsSessionsEpochAndBlockedOrPendingPeersFailClosed() {
         var p=new PhotonIdentityService(jdbc,service,photonConfig);
         var room=UUID.fromString(ROOM);
@@ -284,7 +329,7 @@ class ModerationPostgresTest {
     void probeUsesOnlyTestAccountEvidenceAndAlwaysDeniesUnpinnedChannels(
             org.springframework.boot.test.system.CapturedOutput output) {
         var cfg = new PhotonSettings(photonConfig.fusionApp, photonConfig.voiceApp, "asia", "nv-1",
-                "", "", "", photonConfig.fusionSecret, photonConfig.voiceSecret, 1);
+                "", "", "", photonConfig.fusionSecret, photonConfig.voiceSecret, 1, false);
         var p = new PhotonIdentityService(jdbc, service, cfg);
         var hooks = new PhotonCallbackController(p, cfg);
         var meeting = UUID.fromString(ROOM);
@@ -313,7 +358,7 @@ class ModerationPostgresTest {
         assertTrue(p.roster(meeting,bearer).isEmpty());
 
         var secondPhase = new PhotonSettings(cfg.fusionApp, cfg.voiceApp, "asia", "nv-1",
-                "nv-1_F", "", "sample", cfg.fusionSecret, cfg.voiceSecret, 1);
+                "nv-1_F", "", "sample", cfg.fusionSecret, cfg.voiceSecret, 1, false);
         var phaseService = new PhotonIdentityService(jdbc, service, secondPhase);
         var phaseHooks = new PhotonCallbackController(phaseService, secondPhase);
         var fresh = phaseService.ticket(meeting,"fusion",bearer);

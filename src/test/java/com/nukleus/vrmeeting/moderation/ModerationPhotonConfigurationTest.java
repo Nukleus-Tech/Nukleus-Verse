@@ -39,6 +39,17 @@ class ModerationPhotonConfigurationTest {
             assertThat(settings.fusionWireVersion).isEqualTo("test-input");
             assertThat(settings.voiceWireVersion).isEqualTo("test-input");
         });
+        var members = enabled.withInitializer(app -> app.getEnvironment().getPropertySources().addFirst(
+            new SystemEnvironmentPropertySource("fusionMembers", Map.of(
+                "NUKLEUS_PHOTON_FUSION_ALL_MEMBERS","true","NUKLEUS_PHOTON_PROBE_USER","6"
+            ))));
+        members.run(app -> assertThat(app).hasFailed());
+        members.withPropertyValues("nukleus.photon.fusion.wire.version=verified").run(app -> {
+            var settings = app.getBean(PhotonSettings.class);
+            assertThat(settings.requiredProbeUser("fusion")).isZero();
+            assertThat(settings.requiredProbeUser("voice")).isEqualTo(6);
+            assertThat(settings.observeVoice).isTrue();
+        });
         enabled.withInitializer(app -> app.getEnvironment().getPropertySources().addFirst(
             new SystemEnvironmentPropertySource("syntheticWireVersions", Map.of(
                 "NUKLEUS_PHOTON_FUSION_WIRE_VERSION", "test-input_F",

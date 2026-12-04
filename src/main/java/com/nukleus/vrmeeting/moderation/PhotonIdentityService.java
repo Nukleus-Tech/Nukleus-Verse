@@ -49,7 +49,8 @@ final class PhotonIdentityService {
 
     Ticket ticket(UUID meeting,String channel,String bearer) {
         long user=moderation.caller();
-        if (settings.probeUser != 0 && user != settings.probeUser)
+        long requiredUser = settings.requiredProbeUser(channel);
+        if (requiredUser != 0 && user != requiredUser)
             throw ModerationService.error(HttpStatus.FORBIDDEN,"PHOTON_TEST_ACCOUNT_REQUIRED");
         if (!channel(channel)) throw ModerationService.error(HttpStatus.BAD_REQUEST,"INVALID_CHANNEL");
         String secret=randomSecret();
@@ -69,13 +70,14 @@ final class PhotonIdentityService {
 
     Optional<Admission> redeem(String channel,String ticket) {
         if (!channel(channel) || ticket==null || !ticket.matches("[A-Za-z0-9_-]{43}")) return Optional.empty();
+        long requiredUser = settings.requiredProbeUser(channel);
         String proof=randomSecret();
         return jdbc.query("""
             update photon_meeting_connections c set cookie_hash=? where channel=? and ticket_hash=? and (?=0 or c.user_id=?)
             and cookie_hash is null and redeem_by>clock_timestamp() and
             """+ELIGIBLE+" returning photon_id",(rs,i)->new Admission(rs.getObject(1,UUID.class),proof),
             JdbcSessionAuthority.digest(proof),channel,JdbcSessionAuthority.digest(ticket),
-            settings.probeUser,settings.probeUser).stream().findFirst();
+            requiredUser,requiredUser).stream().findFirst();
     }
 
     // Consume a diagnostic credential once without ever admitting it or publishing a binding.
@@ -90,11 +92,12 @@ final class PhotonIdentityService {
 
     boolean admit(String channel,UUID id,String proof,String room,Integer actor) {
         if (!validProof(proof)) return false;
+        long requiredUser = settings.requiredProbeUser(channel);
         return jdbc.update("""
             update photon_meeting_connections c set admitted=true,voice_actor=?
             where channel=? and photon_id=? and cookie_hash=? and not admitted and redeem_by>clock_timestamp()
             and ('nv-' || channel || '-' || meeting_id)=? and (?=0 or c.user_id=?) and
-            """+ELIGIBLE,actor,channel,id,JdbcSessionAuthority.digest(proof),room,settings.probeUser,settings.probeUser)==1;
+            """+ELIGIBLE,actor,channel,id,JdbcSessionAuthority.digest(proof),room,requiredUser,requiredUser)==1;
     }
 
     boolean bindVoiceActor(UUID id,String room,int actor) {

@@ -84,7 +84,7 @@ public class PhotonCallbackController {
     }
 
     private ResponseEntity<?> denyFusion(String event, String reason) {
-        if (settings.probeUser > 0)
+        if (settings.fusionProbeUser > 0)
             log.info("Photon admission denied channel=fusion event={} reason={}", event, reason);
         return result(false,true);
     }
