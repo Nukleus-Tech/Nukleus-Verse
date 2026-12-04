@@ -117,20 +117,52 @@ public class PhotonCallbackController {
         return result(true,true);
     }
 
+    // Each fixed diagnostic is emitted at most once per instance, including unauthenticated callbacks.
+    private final Set<String> voiceProbeFailures = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    private void logVoiceProbeFailure(String reason) {
+        if (voiceProbeFailures.add(reason))
+            log.info("Photon probe denied channel=voice event=create reason={}", reason);
+    }
+
+    private void observeVoiceCreate(JsonNode body) {
+        String type = body.path("Type").textValue();
+        JsonNode actor = body.path("ActorNr");
+        UUID connection = id(body);
+        String room = body.path("GameId").asText("");
+        String proof = body.path("AuthCookie").path("proof").textValue();
+        if (!"Create".equals(type)) {
+            logVoiceProbeFailure("Load".equals(type) ? "room_load" : "hook_type");
+        } else if (!actor.isIntegralNumber() || !actor.canConvertToInt() || actor.intValue() != 1) {
+            logVoiceProbeFailure("creator_actor");
+        } else if (!settings.region.equalsIgnoreCase(body.path("Region").textValue())) {
+            logVoiceProbeFailure("region");
+        } else if (!safeProbeVersion(body)) {
+            logVoiceProbeFailure("wire_version_format");
+        } else if (connection == null) {
+            logVoiceProbeFailure("connection_id");
+        } else if (!room.startsWith("nv-voice-")) {
+            logVoiceProbeFailure("room_namespace");
+        } else if (proof == null || proof.isBlank()) {
+            logVoiceProbeFailure("auth_cookie_missing");
+        } else if (!service.consumeProbe("voice", connection, proof, room)) {
+            logVoiceProbeFailure("grant_or_membership");
+        } else {
+            log.info("Photon deployment observation channel=voice region={} wireVersion={}",
+                    settings.region, body.path("AppVersion").textValue());
+        }
+    }
+
     @PostMapping("/voice/{event:create|before-join|join|leave|close}")
     public ResponseEntity<?> voice(@PathVariable String event,@RequestHeader(value="X-SecretKey",required=false) String secret,
                                    @RequestBody JsonNode b) {
-        if (!provider(secret,b,false)) return result(false,false);
+        if (!provider(secret,b,false)) {
+            if (settings.observeVoice && "create".equals(event))
+                logVoiceProbeFailure(secret == null ? "provider_header_missing" : "provider_auth");
+            return result(false,false);
+        }
         if (settings.observeVoice) {
-            if ("create".equals(event) && "Create".equals(b.path("Type").textValue())
-                    && b.path("ActorNr").isIntegralNumber() && b.path("ActorNr").canConvertToInt()
-                    && b.path("ActorNr").intValue() == 1 && safeProbeVersion(b)) {
-                UUID connection = id(b);
-                if (connection != null && service.consumeProbe("voice", connection,
-                        b.path("AuthCookie").path("proof").textValue(), b.path("GameId").asText("")))
-                    log.info("Photon deployment observation channel=voice region={} wireVersion={}",
-                            settings.region, b.path("AppVersion").textValue());
-            }
+            if ("create".equals(event)) observeVoiceCreate(b);
             return result(false,false);
         }
         if (!deployment(b, settings.voiceWireVersion)) return result(false,false);

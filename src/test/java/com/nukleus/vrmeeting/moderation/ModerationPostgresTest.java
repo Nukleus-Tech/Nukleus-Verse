@@ -337,9 +337,22 @@ class ModerationPostgresTest {
         body.put("Type","Create").put("ActorNr",1).put("GameId",voice.roomName())
                 .put("AppVersion","nv-1_V").put("AppId",cfg.voiceApp.toString())
                 .put("UserId",voiceGrant.id().toString());
+        var denied = Map.of("ResultCode",1,"Message","Denied");
+        assertEquals(denied,phaseHooks.voice("create",null,body).getBody());
+        assertEquals(denied,phaseHooks.voice("create",cfg.fusionSecret,body).getBody());
+        body.put("Type","Load");
+        assertEquals(denied,phaseHooks.voice("create",cfg.voiceSecret,body).getBody());
+        body.put("Type","Create").remove("AuthCookie");
+        assertEquals(denied,phaseHooks.voice("create",cfg.voiceSecret,body).getBody());
+        assertEquals(denied,phaseHooks.voice("create",cfg.voiceSecret,body).getBody());
+        for (String reason : List.of("provider_header_missing","provider_auth","room_load","auth_cookie_missing")) {
+            String record = "Photon probe denied channel=voice event=create reason=" + reason;
+            assertTrue(output.getAll().contains(record));
+            assertEquals(output.getAll().indexOf(record), output.getAll().lastIndexOf(record));
+        }
+        assertFalse(output.getAll().contains("channel=voice region=asia wireVersion="));
         body.putObject("AuthCookie").put("proof",voiceGrant.proof());
-        assertEquals(Map.of("ResultCode",1,"Message","Denied"),
-                phaseHooks.voice("create",cfg.voiceSecret,body).getBody());
+        assertEquals(denied,phaseHooks.voice("create",cfg.voiceSecret,body).getBody());
         assertTrue(output.getAll().contains("channel=voice region=asia wireVersion=nv-1_V"));
         assertEquals(List.of("fusion"),phaseService.roster(meeting,bearer).stream()
                 .map(PhotonIdentityService.Binding::channel).toList());
