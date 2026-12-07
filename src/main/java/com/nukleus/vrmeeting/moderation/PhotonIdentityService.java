@@ -50,7 +50,7 @@ final class PhotonIdentityService {
     Ticket ticket(UUID meeting,String channel,String bearer) {
         long user=moderation.caller();
         long requiredUser = settings.requiredProbeUser(channel);
-        if (requiredUser != 0 && user != requiredUser)
+        if (requiredUser != 0 && user != requiredUser && user != settings.alternateProbeUser(channel))
             throw ModerationService.error(HttpStatus.FORBIDDEN,"PHOTON_TEST_ACCOUNT_REQUIRED");
         if (!channel(channel)) throw ModerationService.error(HttpStatus.BAD_REQUEST,"INVALID_CHANNEL");
         String secret=randomSecret();
@@ -73,11 +73,11 @@ final class PhotonIdentityService {
         long requiredUser = settings.requiredProbeUser(channel);
         String proof=randomSecret();
         return jdbc.query("""
-            update photon_meeting_connections c set cookie_hash=? where channel=? and ticket_hash=? and (?=0 or c.user_id=?)
+            update photon_meeting_connections c set cookie_hash=? where channel=? and ticket_hash=? and (?=0 or c.user_id in (?,?))
             and cookie_hash is null and redeem_by>clock_timestamp() and
             """+ELIGIBLE+" returning photon_id",(rs,i)->new Admission(rs.getObject(1,UUID.class),proof),
             JdbcSessionAuthority.digest(proof),channel,JdbcSessionAuthority.digest(ticket),
-            requiredUser,requiredUser).stream().findFirst();
+            requiredUser,requiredUser,settings.alternateProbeUser(channel)).stream().findFirst();
     }
 
     // Consume a diagnostic credential once without ever admitting it or publishing a binding.
@@ -96,15 +96,15 @@ final class PhotonIdentityService {
         return jdbc.update("""
             update photon_meeting_connections c set admitted=true,voice_actor=?
             where channel=? and photon_id=? and cookie_hash=? and not admitted and redeem_by>clock_timestamp()
-            and ('nv-' || channel || '-' || meeting_id)=? and (?=0 or c.user_id=?) and
-            """+ELIGIBLE,actor,channel,id,JdbcSessionAuthority.digest(proof),room,requiredUser,requiredUser)==1;
+            and ('nv-' || channel || '-' || meeting_id)=? and (?=0 or c.user_id in (?,?)) and
+            """+ELIGIBLE,actor,channel,id,JdbcSessionAuthority.digest(proof),room,requiredUser,requiredUser,settings.alternateProbeUser(channel))==1;
     }
 
     boolean bindVoiceActor(UUID id,String room,int actor) {
         return actor>0 && jdbc.update("""
             update photon_meeting_connections c set voice_actor=? where photon_id=? and channel='voice' and admitted
-            and (voice_actor is null or voice_actor=?) and ('nv-voice-' || meeting_id)=? and (?=0 or c.user_id=?) and
-            """+ELIGIBLE,actor,id,actor,room,settings.probeUser,settings.probeUser)==1;
+            and (voice_actor is null or voice_actor=?) and ('nv-voice-' || meeting_id)=? and (?=0 or c.user_id in (?,?)) and
+            """+ELIGIBLE,actor,id,actor,room,settings.probeUser,settings.probeUser,settings.alternateProbeUser("voice"))==1;
     }
 
     void leave(String channel,UUID id,String room) {
@@ -123,10 +123,10 @@ final class PhotonIdentityService {
         var results=jdbc.query("""
             select c.channel,c.photon_id,c.user_id,c.voice_actor from photon_eligible_sessions me
             left join photon_meeting_connections c on c.meeting_id=me.meeting_id and c.admitted
-            and (c.channel='fusion' or c.voice_actor is not null) and
+            and (c.channel='fusion' or (c.voice_actor is not null and (?=0 or c.user_id in (?,?)))) and
             """ + ELIGIBLE + " where me.meeting_id=? and me.user_id=? and me.token_hash=? order by c.user_id,c.channel",
             (rs,i)->new Binding(rs.getString(1),rs.getObject(2,UUID.class),rs.getLong(3),rs.getObject(4,Integer.class)),
-            meeting.toString(),caller,sessionHash(bearer));
+            settings.probeUser,settings.probeUser,settings.alternateProbeUser("voice"),meeting.toString(),caller,sessionHash(bearer));
         if (results.isEmpty()) throw ModerationService.error(HttpStatus.FORBIDDEN,"ACTIVE_MEMBERSHIP_REQUIRED");
         return results.stream().filter(b->b.photonUserId()!=null).toList();
     }

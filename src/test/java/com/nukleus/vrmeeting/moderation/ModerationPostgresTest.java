@@ -129,7 +129,7 @@ class ModerationPostgresTest {
 
     private final PhotonSettings photonConfig=new PhotonSettings(UUID.randomUUID(),UUID.randomUUID(),"eu","stage-1",
             "test-fusion-wire","test-voice-wire","0",
-            UUID.randomUUID().toString(),UUID.randomUUID().toString(),0,false);
+            UUID.randomUUID().toString(),UUID.randomUUID().toString(),0,false,0);
     private final com.fasterxml.jackson.databind.ObjectMapper json=new com.fasterxml.jackson.databind.ObjectMapper();
     private String session(long user) {
         String raw="nv1_"+Base64.getUrlEncoder().withoutPadding().encodeToString(
@@ -220,7 +220,7 @@ class ModerationPostgresTest {
 
     @Test void membersCanHostAndJoinFusionWhileVoiceStaysWithOneTestAccount() throws Exception {
         var cfg = new PhotonSettings(photonConfig.fusionApp, photonConfig.voiceApp, "asia", "nv-1",
-                "nv-1", "", "testCloud", photonConfig.fusionSecret, photonConfig.voiceSecret, 3, true);
+                "nv-1", "", "testCloud", photonConfig.fusionSecret, photonConfig.voiceSecret, 3, true, 0);
         var p = new PhotonIdentityService(jdbc, service, cfg);
         var api = MockMvcBuilders.standaloneSetup(new PhotonClientController(p), new PhotonCallbackController(p,cfg))
                 .setControllerAdvice(new ModerationErrors()).build();
@@ -261,6 +261,60 @@ class ModerationPostgresTest {
         actor.set(4L);
         var denied = assertThrows(AccountDeletionException.class, () -> p.ticket(meeting,"fusion",session(4)));
         assertEquals("ACTIVE_MEMBERSHIP_REQUIRED",denied.getCode());
+    }
+
+    @Test void pinnedVoicePairRequiresCurrentMembershipAndRechecksBothIdsAtEveryStage() {
+        var room = UUID.fromString(ROOM);
+        String voiceRoom = PhotonSettings.room(ROOM, "voice");
+        var cfg = new PhotonSettings(photonConfig.fusionApp, photonConfig.voiceApp, "asia", "nv-1",
+                "verified_F", "verified_V", "testCloud", photonConfig.fusionSecret, photonConfig.voiceSecret, 1, true, 2);
+        var pair = new PhotonIdentityService(jdbc, service, cfg);
+        var wider = new PhotonIdentityService(jdbc, service, photonConfig);
+        actor.set(1L);
+        String host = session(1);
+        var creator = pair.redeem("voice", pair.ticket(room, "voice", host).ticket()).orElseThrow();
+        assertTrue(pair.admit("voice", creator.id(), creator.proof(), voiceRoom, 1));
+        actor.set(2L);
+        String guest = session(2);
+        var joiner = pair.redeem("voice", pair.ticket(room, "voice", guest).ticket()).orElseThrow();
+        assertTrue(pair.admit("voice", joiner.id(), joiner.proof(), voiceRoom, null));
+        assertTrue(pair.bindVoiceActor(joiner.id(), voiceRoom, 2));
+        assertEquals(List.of(1L,2L), pair.roster(room,guest).stream().map(PhotonIdentityService.Binding::userId).toList());
+        assertTrue(service.voicePermissions(ROOM).contains(1L));
+        actor.set(1L);
+        service.setBlocked(2,true);
+        assertFalse(service.voicePermissions(ROOM).contains(2L));
+        actor.set(2L);
+        assertFalse(service.voicePermissions(ROOM).contains(1L));
+        var reconnect = pair.redeem("voice", pair.ticket(room, "voice", guest).ticket()).orElseThrow();
+        assertFalse(pair.bindVoiceActor(joiner.id(), voiceRoom, 2));
+        assertTrue(pair.admit("voice", reconnect.id(), reconnect.proof(), voiceRoom, null));
+        assertTrue(pair.bindVoiceActor(reconnect.id(), voiceRoom, 3));
+        assertFalse(service.voicePermissions(ROOM).contains(1L));
+        actor.set(1L);
+        service.setBlocked(2,false);
+        assertTrue(service.voicePermissions(ROOM).contains(2L));
+        actor.set(2L);
+        assertTrue(service.voicePermissions(ROOM).contains(1L));
+
+        actor.set(3L);
+        String third = session(3);
+        var denied = assertThrows(AccountDeletionException.class, () -> pair.ticket(room,"voice",third));
+        assertEquals("PHOTON_TEST_ACCOUNT_REQUIRED", denied.getCode());
+        assertNotNull(pair.ticket(room, "fusion", third));
+        var prior = wider.ticket(room, "voice", third);
+        assertTrue(pair.redeem("voice", prior.ticket()).isEmpty());
+        var grant = wider.redeem("voice", prior.ticket()).orElseThrow();
+        assertFalse(pair.admit("voice", grant.id(), grant.proof(), voiceRoom, null));
+        assertTrue(wider.admit("voice", grant.id(), grant.proof(), voiceRoom, null));
+        assertFalse(pair.bindVoiceActor(grant.id(), voiceRoom, 4));
+        assertTrue(wider.bindVoiceActor(grant.id(), voiceRoom, 4));
+        actor.set(1L);
+        assertEquals(List.of(1L,2L), pair.roster(room,host).stream().map(PhotonIdentityService.Binding::userId).toList());
+        jdbc.update("update users set current_meeting_id=null where id=2");
+        actor.set(2L);
+        assertEquals("ACTIVE_MEMBERSHIP_REQUIRED", assertThrows(AccountDeletionException.class,
+                () -> pair.ticket(room,"voice",guest)).getCode());
     }
 
     @Test void expiredTicketsSessionsEpochAndBlockedOrPendingPeersFailClosed() {
@@ -329,7 +383,7 @@ class ModerationPostgresTest {
     void probeUsesOnlyTestAccountEvidenceAndAlwaysDeniesUnpinnedChannels(
             org.springframework.boot.test.system.CapturedOutput output) {
         var cfg = new PhotonSettings(photonConfig.fusionApp, photonConfig.voiceApp, "asia", "nv-1",
-                "", "", "", photonConfig.fusionSecret, photonConfig.voiceSecret, 1, false);
+                "", "", "", photonConfig.fusionSecret, photonConfig.voiceSecret, 1, false, 0);
         var p = new PhotonIdentityService(jdbc, service, cfg);
         var hooks = new PhotonCallbackController(p, cfg);
         var meeting = UUID.fromString(ROOM);
@@ -358,7 +412,7 @@ class ModerationPostgresTest {
         assertTrue(p.roster(meeting,bearer).isEmpty());
 
         var secondPhase = new PhotonSettings(cfg.fusionApp, cfg.voiceApp, "asia", "nv-1",
-                "nv-1_F", "", "sample", cfg.fusionSecret, cfg.voiceSecret, 1, false);
+                "nv-1_F", "", "sample", cfg.fusionSecret, cfg.voiceSecret, 1, false, 0);
         var phaseService = new PhotonIdentityService(jdbc, service, secondPhase);
         var phaseHooks = new PhotonCallbackController(phaseService, secondPhase);
         var fresh = phaseService.ticket(meeting,"fusion",bearer);

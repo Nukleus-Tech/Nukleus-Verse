@@ -79,6 +79,12 @@ Use an operator-controlled, synthetic account and a fresh private test meeting. 
 
 With the verified Fusion cloud and wire version configured, set `NUKLEUS_PHOTON_FUSION_ALL_MEMBERS=true` (flags generator switch `-FusionAllMembers`). Keep the current positive `NUKLEUS_PHOTON_PROBE_USER` and Voice settings. All active meeting members with verified FULL sessions can obtain Fusion tickets and enter their meeting. Voice ticket requests by other accounts receive HTTP 403 (`PHOTON_TEST_ACCOUNT_REQUIRED`). Clients should continue the Fusion meeting with audio muted when Voice is unavailable. Set the Fusion flag to `false` to restore the test-account restriction for new Fusion credentials and admissions.
 
+### Two-account Voice test
+
+Use the primary account alone for the fresh Voice create observation. After verifying the callback's exact case-sensitive wire version, deploy code supporting `NUKLEUS_PHOTON_VOICE_PEER_USER`. Keep `NUKLEUS_PHOTON_PROBE_USER` set to the primary ID, pin `NUKLEUS_PHOTON_VOICE_WIRE_VERSION` and set `NUKLEUS_PHOTON_VOICE_PEER_USER` to the second approved numeric account ID (generator switch `-VoicePeerUser`). Keep the existing Fusion settings. The optional peer defaults to zero. A positive peer requires a distinct positive primary and an explicit Voice pin. No migration is needed.
+
+Validate both roles with independent FULL sessions, fresh tickets, verified bindings and bilateral block/unblock across reconnects. Clear the peer to zero to return to primary-only Voice testing. Set both IDs to zero only for an approved unrestricted rollout with verified wire versions.
+
 ## Staging operator handoff
 
 Use separate staging app IDs and a fresh room namespace. Apply the reviewed manual migration `src/main/resources/db/moderation/V20261126_01__photon_meeting_identity.sql` after the existing account-deletion session and moderation migrations. It adds a connection table with cascading foreign keys, a live eligibility view, and a trigger that removes old bindings on user room switches. Existing membership and report history are preserved. Verify verified end-user sessions and moderation first. Set these Spring environment variables in staging only:

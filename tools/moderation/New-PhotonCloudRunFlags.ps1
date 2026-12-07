@@ -8,6 +8,7 @@ param(
     [Parameter(Mandatory)][ValidatePattern('^[A-Za-z0-9._-]+$')][string]$TicketAppVersion,
     [ValidatePattern('^[a-z0-9-]+$')][string]$Region = 'asia',
     [ValidateRange(0,[long]::MaxValue)][long]$ProbeUser = 0,
+    [ValidateRange(0,[long]::MaxValue)][long]$VoicePeerUser = 0,
     [switch]$FusionAllMembers
 )
 
@@ -20,6 +21,9 @@ if ([bool]$FusionCloudId -ne [bool]$FusionWireVersion) {
 }
 if ($FusionAllMembers -and (-not $FusionCloudId -or -not $FusionWireVersion)) {
     throw 'General Fusion access requires verified Fusion cloud and wire version.'
+}
+if ($VoicePeerUser -gt 0 -and ($ProbeUser -le 0 -or $VoicePeerUser -eq $ProbeUser -or -not $VoiceWireVersion)) {
+    throw 'Provide two distinct positive test IDs and the observed Voice wire version.'
 }
 if ($ProbeUser -eq 0 -and (-not $FusionCloudId -or -not $VoiceWireVersion)) {
     throw 'Normal release requires verified Fusion and Voice settings.'
@@ -40,6 +44,7 @@ $flags = [ordered]@{
     '--update-env-vars' = [ordered]@{
         NUKLEUS_PHOTON_ENABLED = 'true'
         NUKLEUS_PHOTON_PROBE_USER = [string]$ProbeUser
+        NUKLEUS_PHOTON_VOICE_PEER_USER = [string]$VoicePeerUser
         NUKLEUS_PHOTON_FUSION_ALL_MEMBERS = $FusionAllMembers.IsPresent.ToString().ToLowerInvariant()
         NUKLEUS_PHOTON_FUSION_APP = $fusionApp
         NUKLEUS_PHOTON_VOICE_APP = $voiceApp

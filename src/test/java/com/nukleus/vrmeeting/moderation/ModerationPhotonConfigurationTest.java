@@ -50,6 +50,22 @@ class ModerationPhotonConfigurationTest {
             assertThat(settings.requiredProbeUser("voice")).isEqualTo(6);
             assertThat(settings.observeVoice).isTrue();
         });
+        var pair = members.withPropertyValues("nukleus.photon.fusion.wire.version=verified")
+            .withInitializer(app -> app.getEnvironment().getPropertySources().addFirst(
+                new SystemEnvironmentPropertySource("voicePeer", Map.of("NUKLEUS_PHOTON_VOICE_PEER_USER", "7"))));
+        pair.run(app -> assertThat(app).hasFailed());
+        pair.withPropertyValues("nukleus.photon.voice.wire.version=verified_V").run(app -> {
+            var settings = app.getBean(PhotonSettings.class);
+            assertThat(settings.alternateProbeUser("voice")).isEqualTo(7);
+            assertThat(settings.requiredProbeUser("voice")).isEqualTo(6);
+            assertThat(settings.alternateProbeUser("fusion")).isZero();
+            assertThat(settings.observeVoice).isFalse();
+        });
+        for (String invalidPrimary : new String[]{"0", "7"}) {
+            enabled.withPropertyValues("nukleus.photon.probe.user=" + invalidPrimary,
+                    "nukleus.photon.voice.peer.user=7", "nukleus.photon.voice.wire.version=pinned")
+                .run(app -> assertThat(app).hasFailed());
+        }
         enabled.withInitializer(app -> app.getEnvironment().getPropertySources().addFirst(
             new SystemEnvironmentPropertySource("syntheticWireVersions", Map.of(
                 "NUKLEUS_PHOTON_FUSION_WIRE_VERSION", "test-input_F",

@@ -13,6 +13,7 @@ final class PhotonSettings {
     final String fusionWireVersion, voiceWireVersion;
     final long probeUser;
     final long fusionProbeUser;
+    final long voicePeerUser;
     final boolean observeFusion, observeVoice;
     PhotonSettings(@Value("${nukleus.photon.fusion.app}") UUID fusionApp,
                    @Value("${nukleus.photon.voice.app}") UUID voiceApp,
@@ -24,8 +25,13 @@ final class PhotonSettings {
                    @Value("${nukleus.photon.fusion.secret}") String fusionSecret,
                    @Value("${nukleus.photon.voice.secret}") String voiceSecret,
                    @Value("${nukleus.photon.probe.user:0}") long probeUser,
-                   @Value("${nukleus.photon.fusion.all.members:false}") boolean fusionAllMembers) {
+                   @Value("${nukleus.photon.fusion.all.members:false}") boolean fusionAllMembers,
+                   @Value("${nukleus.photon.voice.peer.user:0}") long voicePeerUser) {
         this.probeUser = probeUser;
+        this.voicePeerUser = voicePeerUser;
+        if (voicePeerUser < 0 || (voicePeerUser > 0 && (probeUser <= 0 || voicePeerUser == probeUser
+                || voiceWireVersion == null || voiceWireVersion.isBlank())))
+            throw new IllegalArgumentException("Voice pair requires two distinct test accounts and an explicit Voice wire version");
         if (fusionAllMembers && (cloud.isBlank() || fusionWireVersion == null || fusionWireVersion.isBlank()))
             throw new IllegalArgumentException("General Fusion access requires explicit cloud and wire version");
         this.fusionProbeUser = fusionAllMembers ? 0 : probeUser;
@@ -45,6 +51,10 @@ final class PhotonSettings {
     }
     long requiredProbeUser(String channel) {
         return "fusion".equals(channel) ? fusionProbeUser : probeUser;
+    }
+
+    long alternateProbeUser(String channel) {
+        return "voice".equals(channel) && voicePeerUser > 0 ? voicePeerUser : requiredProbeUser(channel);
     }
 
     static String room(String meeting, String channel) { return "nv-" + channel + "-" + meeting; }
